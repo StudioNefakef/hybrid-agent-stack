@@ -1,0 +1,40 @@
+{
+  "ollama_url": "http://127.0.0.1:11434",
+  "keep_alive": 0,
+  "default_profile": "small",
+  "request_timeout_sec": 300,
+  "limits": {
+    "max_log_lines": 80,
+    "max_refactor_lines": 250
+  },
+  "profiles": {
+    "small": {
+      "model": "llama3.1:8b",
+      "num_ctx": 8192,
+      "temperature": 0.1,
+      "min_free_ram_gb": 7.0
+    },
+    "coder": {
+      "model": "qwen2.5-coder:7b",
+      "num_ctx": 16384,
+      "temperature": 0.1,
+      "min_free_ram_gb": 8.0
+    }
+  },
+  "gpu_heavy_processes": [
+    "godot",
+    "godot4",
+    "Godot_v4",
+    "blender"
+  ],
+  "gpu_busy_ports": [
+    {
+      "name": "ComfyUI",
+      "host": "127.0.0.1",
+      "port": 8188
+    }
+  ],
+  "gpu_busy_cmdline_keywords": [
+    "comfyui"
+  ]
+}

@@ -1,0 +1,23 @@
+# Environment & credentials
+.env
+.env.*
+*secret*
+*cookie*
+*token*
+
+# Local machine & IDE configs
+triage_config.local.json
+tools/triage_config.json
+mcp_config.local.json
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Backups & OS files
+*.bak
+.DS_Store
+Thumbs.db

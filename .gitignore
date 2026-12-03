@@ -1,9 +1,19 @@
-# Environment & credentials
+# Environment files (keep tracked examples/templates)
 .env
-.env.*
-*secret*
-*cookie*
-*token*
+.env.local
+.env.*.local
+!.env.example
+!.env.template
+
+# Explicit local credential & session files (avoids false positives on code/tests)
+cookies.txt
+cookies.json
+auth_tokens.json
+credentials.json
+secrets.json
+secrets.yaml
+*.pem
+*.key
 
 # Local machine & IDE configs
 triage_config.local.json

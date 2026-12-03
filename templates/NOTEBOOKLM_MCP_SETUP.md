@@ -18,17 +18,19 @@ Connecting **NotebookLM** as a read-only Model Context Protocol (MCP) server let
 
 ## 2. Authenticate `notebooklm-mcp-cli` (Recommended Default)
 
-Run the CLI login flow once so `notebooklm-mcp-cli` caches your browser session locally:
+Run the CLI login flow once so `notebooklm-mcp-cli` caches your browser session locally (pinned version `0.16.10`):
 
 ```bash
-uvx --from notebooklm-mcp-cli nlm login
+uvx --from notebooklm-mcp-cli==0.16.10 nlm login
 ```
 
-With cached CLI/browser auth, **do not add an `"env"` block** to your MCP config. Leave `"env"` omitted (as in [templates/mcp_config.snippet.json](mcp_config.snippet.json))—otherwise placeholder values like `"<REDACTED>"` will override your active cached session and cause authentication errors.
+The default [templates/mcp_config.snippet.json](mcp_config.snippet.json) sets **only** server-side tool-filter environment variables (`NOTEBOOKLM_DISABLED_GROUPS` and `NOTEBOOKLM_ENABLED_TOOLS`). It does **not** set any credential variables, so your `nlm login` browser session stays intact.
+
+> **Important:** Never leave `"<REDACTED>"` credential placeholders (`NOTEBOOKLM_COOKIES`, `NOTEBOOKLM_CSRF_TOKEN`, `NOTEBOOKLM_SESSION_ID`) inside `"env"` when using `nlm login`—they will override your cached session and break authentication.
 
 ---
 
-## 3. Add the Minimal-Tool Snippet to Your IDE
+## 3. Add the Pinned, Server-Filtered Snippet to Your IDE
 
 Merge [templates/mcp_config.snippet.json](mcp_config.snippet.json) into your IDE's **local** MCP config file:
 
@@ -41,27 +43,11 @@ Merge [templates/mcp_config.snippet.json](mcp_config.snippet.json) into your IDE
 
 ---
 
-## 4. Alternative: Manual Environment-Variable Auth
+## 4. Why Server-Side Filtering Matters (5 Tools vs. 55 Tools)
 
-Only if you cannot use `nlm login` (for example, in a headless container) and must inject session values explicitly, add an `"env"` block inside your **private, untracked** local MCP config—never in a committed file:
+`notebooklm-mcp-cli==0.16.10` exposes 55 tools across 16 groups by default, injecting thousands of schema tokens into every cloud turn—including mutating tools and account-switching tools such as `profile` and `save_auth_tokens`.
 
-```json
-"env": {
-  "NOTEBOOKLM_COOKIES": "<REDACTED>",
-  "NOTEBOOKLM_CSRF_TOKEN": "<REDACTED>",
-  "NOTEBOOKLM_SESSION_ID": "<REDACTED>"
-}
-```
-
-Replace every `"<REDACTED>"` value with your own session strings locally. If you switch back to `nlm login` later, delete the entire `"env"` block so placeholder or stale values do not override the cached session.
-
----
-
-## 5. Why `disabledTools` Matters (Schema Token Savings & Client Compatibility)
-
-MCP servers inject every enabled tool's JSON schema into **every** agent turn. Leaving 40+ write, media-generation, sharing, and management tools enabled wastes thousands of cloud tokens per turn and increases the risk of accidental notebook mutations.
-
-[templates/mcp_config.snippet.json](mcp_config.snippet.json) includes `"disabledTools"` so your coding agent keeps **only 5 read-only & auth recovery tools**:
+Instead of relying on client-only JSON keys like `disabledTools` (which some MCP clients ignore), [templates/mcp_config.snippet.json](mcp_config.snippet.json) filters tools **on the MCP server itself** via `NOTEBOOKLM_DISABLED_GROUPS` (disabling all 16 groups) plus `NOTEBOOKLM_ENABLED_TOOLS` (re-enabling only the 5 core read-only/auth tools):
 
 1. `notebook_list` — Discover available notebooks and aliases.
 2. `notebook_describe` — Read notebook summary and source index.
@@ -69,7 +55,33 @@ MCP servers inject every enabled tool's JSON schema into **every** agent turn. L
 4. `source_describe` — Inspect an individual source's summary and topics.
 5. `refresh_auth` — Recover once if a session expires mid-task.
 
-> **Client Compatibility Note:** `disabledTools` is supported by clients such as Antigravity, while other MCP clients (for example, certain versions of Cursor, Claude Code, or Windsurf) may ignore `disabledTools` or reject unrecognized JSON keys. If your client does not support `disabledTools` in `mcp_config`, remove that key from the JSON and disable all write/media tools through your IDE's MCP settings UI or tool allowlist (`alwaysAllow` / per-tool checkboxes) so only the 5 tools above remain enabled.
+### Verify the Live 5-Tool Filter
+
+After updating your config, verify that the live `notebooklm-mcp-cli==0.16.10` server actually reports those exact 5 tools via `tools/list`:
+
+```bash
+python tools/verify_mcp_tools.py
+```
+
+*(You can also pass `--config <path-to-your-ide-mcp-config>` to test your live IDE config directly.)*
+
+---
+
+## 5. Alternative: Manual Environment-Variable Auth
+
+Only if you cannot use `nlm login` (for example, in a headless container) and must inject session values explicitly, add credential keys inside your **private, untracked** local MCP config—never in a committed file:
+
+```json
+"env": {
+  "NOTEBOOKLM_DISABLED_GROUPS": "aliases,auth,automation,chat,notebooks_manage,notebooks_read,notes,organization,query_multi,research,server,sharing,sources_manage,sources_read,studio,usage",
+  "NOTEBOOKLM_ENABLED_TOOLS": "notebook_list,notebook_describe,notebook_query,source_describe,refresh_auth",
+  "NOTEBOOKLM_COOKIES": "<REDACTED>",
+  "NOTEBOOKLM_CSRF_TOKEN": "<REDACTED>",
+  "NOTEBOOKLM_SESSION_ID": "<REDACTED>"
+}
+```
+
+Replace every `"<REDACTED>"` value with your own session strings locally. If you switch back to `nlm login` later, remove the three credential keys so placeholder or stale values do not override the cached session.
 
 ---
 
@@ -82,6 +94,6 @@ MCP servers inject every enabled tool's JSON schema into **every** agent turn. L
 
 ## 7. Troubleshooting
 
-- **Auth expired or `"<REDACTED>"` error (`401` / `403`)**: Check that no `"env"` block with `"<REDACTED>"` is overriding `nlm login`, run `refresh_auth` once, or re-run `uvx --from notebooklm-mcp-cli nlm login` in your terminal.
+- **Auth expired or `"<REDACTED>"` error (`401` / `403`)**: Check that no credential `"env"` keys with `"<REDACTED>"` are overriding `nlm login`, run `refresh_auth` once, or re-run `uvx --from notebooklm-mcp-cli==0.16.10 nlm login` in your terminal.
 - **`uvx` not found in IDE**: Restart your IDE after installing `uv`, or specify the full path to `uvx` in `"command"` inside your **local** MCP config only.
-- **High token overhead**: Verify in your IDE's MCP tool list that only the 5 read-only/auth tools are active.
+- **Unexpected tools still visible**: Run `python tools/verify_mcp_tools.py --config <your-mcp-config>` and confirm `notebooklm-mcp-cli==0.16.10` and both `NOTEBOOKLM_DISABLED_GROUPS` and `NOTEBOOKLM_ENABLED_TOOLS` are set.

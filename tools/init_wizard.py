@@ -45,12 +45,12 @@ def discover_presets() -> dict[str, Path]:
     if example_cfg.is_file():
         presets["generic"] = example_cfg
 
-    presets_dir = REPO_ROOT / "presets"
-    if presets_dir.is_dir():
-        for child in sorted(presets_dir.iterdir()):
-            cfg = child / "triage_config.json"
-            if child.is_dir() and cfg.is_file():
-                presets[child.name] = cfg
+    for presets_dir in (REPO_ROOT / "presets", TOOLS_DIR / "presets"):
+        if presets_dir.is_dir():
+            for child in sorted(presets_dir.iterdir()):
+                cfg = child / "triage_config.json"
+                if child.is_dir() and cfg.is_file() and child.name not in presets:
+                    presets[child.name] = cfg
     return presets
 
 
@@ -147,6 +147,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Preset name (e.g. generic, unreal-cpp, godot-gdscript, web-fullstack)",
     )
+    ap.add_argument(
+        "--preset-file",
+        default=None,
+        help="Explicit path to a preset triage_config.json file (works without a local presets/ dir)",
+    )
     ap.add_argument("--small-model", default=None, help="Override small triage model name")
     ap.add_argument("--coder-model", default=None, help="Override coder triage model name")
     ap.add_argument(
@@ -193,16 +198,29 @@ def main() -> int:
     preset_names = list(presets.keys())
     default_preset = args.preset if args.preset in presets else ("generic" if "generic" in presets else preset_names[0])
 
-    if args.preset and args.preset not in presets:
-        print(f"ERROR: Unknown preset '{args.preset}'. Available: {', '.join(preset_names)}", file=sys.stderr)
-        return 1
-
-    if args.non_interactive:
-        chosen_preset = default_preset
+    if args.preset_file:
+        preset_path = Path(args.preset_file).expanduser().resolve()
+        if not preset_path.is_file():
+            print(f"ERROR: Preset file not found: {preset_path}", file=sys.stderr)
+            return 1
+        chosen_preset = args.preset or preset_path.parent.name
+        chosen_preset_path = preset_path
     else:
-        chosen_preset = _prompt_choice("Available presets:", preset_names, default_preset)
+        if args.preset and args.preset not in presets:
+            print(
+                f"ERROR: Unknown preset '{args.preset}'. Available: {', '.join(preset_names)}. "
+                "Copy presets/<name>/triage_config.json into your project or pass --preset-file <path>.",
+                file=sys.stderr,
+            )
+            return 1
 
-    base_cfg = json.loads(presets[chosen_preset].read_text(encoding="utf-8"))
+        if args.non_interactive:
+            chosen_preset = default_preset
+        else:
+            chosen_preset = _prompt_choice("Available presets:", preset_names, default_preset)
+        chosen_preset_path = presets[chosen_preset]
+
+    base_cfg = json.loads(chosen_preset_path.read_text(encoding="utf-8"))
     profiles = base_cfg.get("profiles", {})
     preset_small = str(profiles.get("small", {}).get("model", "llama3.1:8b"))
     preset_coder = str(profiles.get("coder", {}).get("model", "qwen2.5-coder:14b"))

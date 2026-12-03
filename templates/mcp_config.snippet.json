@@ -4,55 +4,13 @@
       "command": "uvx",
       "args": [
         "--from",
-        "notebooklm-mcp-cli",
+        "notebooklm-mcp-cli==0.16.10",
         "notebooklm-mcp"
       ],
-      "disabledTools": [
-        "notebook_create",
-        "notebook_rename",
-        "notebook_delete",
-        "notebook_share_status",
-        "notebook_share_public",
-        "notebook_share_invite",
-        "notebook_share_batch",
-        "source_add",
-        "source_list_drive",
-        "source_sync_drive",
-        "source_rename",
-        "source_delete",
-        "source_get_content",
-        "studio_create",
-        "studio_status",
-        "studio_delete",
-        "studio_revise",
-        "audio_overview_create",
-        "video_overview_create",
-        "infographic_create",
-        "slide_deck_create",
-        "mind_map_create",
-        "flashcards_create",
-        "quiz_create",
-        "report",
-        "download_artifact",
-        "download_all_artifacts",
-        "export_artifact",
-        "research_start",
-        "research_status",
-        "research_import",
-        "note",
-        "chat_configure",
-        "chat_delete",
-        "chat_save_to_note",
-        "collection_create",
-        "collection_edit",
-        "collection_set_emoji",
-        "collection_delete",
-        "tag",
-        "label",
-        "alias",
-        "batch",
-        "pipeline"
-      ]
+      "env": {
+        "NOTEBOOKLM_DISABLED_GROUPS": "aliases,auth,automation,chat,notebooks_manage,notebooks_read,notes,organization,query_multi,research,server,sharing,sources_manage,sources_read,studio,usage",
+        "NOTEBOOKLM_ENABLED_TOOLS": "notebook_list,notebook_describe,notebook_query,source_describe,refresh_auth"
+      }
     }
   }
 }

@@ -23,7 +23,7 @@ Route every unit of work to the lowest-cost layer capable of handling it accurat
 - If `refresh_auth` fails or NotebookLM MCP is unavailable, **do not stall or loop**: log a concise note for the user, fall back to local repository files and official docs, and never fabricate API signatures or thresholds.
 
 ## 4. Security & Secret Hygiene
-- Never commit or echo `.env*`, session cookies, auth tokens, CSRF tokens, or local configs (`tools/triage_config.json`, `triage_config.local.json`, `mcp_config.local.json`).
+- Never commit or echo `.env`, `.env.local`, credential files (`cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`), or local configs (`tools/triage_config.json`, `triage_config.local.json`, `mcp_config.local.json`).
 - Always use `<REDACTED>` placeholders in shared snippets and documentation.
 
 ## 5. Progressive Skill Routing Table

@@ -145,7 +145,20 @@ fi
 if command -v notebooklm-mcp >/dev/null 2>&1; then
   echo "[OK]   notebooklm-mcp binary found: $(command -v notebooklm-mcp)"
 else
-  echo "[INFO] notebooklm-mcp not installed globally (runs via uvx --from notebooklm-mcp-cli notebooklm-mcp)"
+  echo "[INFO] notebooklm-mcp not installed globally (runs via uvx --from notebooklm-mcp-cli==0.16.10 notebooklm-mcp)"
+fi
+
+VERIFY_MCP_SCRIPT="$SCRIPT_DIR/verify_mcp_tools.py"
+MCP_SNIPPET="$REPO_ROOT/templates/mcp_config.snippet.json"
+if command -v uvx >/dev/null 2>&1 && [[ -f "$VERIFY_MCP_SCRIPT" ]] && [[ -f "$MCP_SNIPPET" ]]; then
+  if MCP_OUT="$("$PY_BIN" "$VERIFY_MCP_SCRIPT" --config "$MCP_SNIPPET" 2>&1)"; then
+    echo "$MCP_OUT"
+  else
+    echo "[FAIL] MCP 5-tool verification failed: $MCP_OUT"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  fi
+elif [[ -f "$VERIFY_MCP_SCRIPT" ]]; then
+  echo "[INFO] Skipping live MCP 5-tool verification (uvx or templates/mcp_config.snippet.json missing)"
 fi
 
 if [[ $FAIL_COUNT -gt 0 ]]; then

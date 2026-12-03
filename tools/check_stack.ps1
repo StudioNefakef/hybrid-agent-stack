@@ -134,7 +134,21 @@ $nlmCmd = Get-Command notebooklm-mcp -ErrorAction SilentlyContinue
 if ($nlmCmd) {
     Write-Host "[OK]   notebooklm-mcp binary found: $($nlmCmd.Source)"
 } else {
-    Write-Host "[INFO] notebooklm-mcp not installed globally (runs via uvx --from notebooklm-mcp-cli notebooklm-mcp)"
+    Write-Host "[INFO] notebooklm-mcp not installed globally (runs via uvx --from notebooklm-mcp-cli==0.16.10 notebooklm-mcp)"
+}
+
+$VerifyMcpScript = Join-Path $PSScriptRoot 'verify_mcp_tools.py'
+$McpSnippet = Join-Path $RepoRoot 'templates\mcp_config.snippet.json'
+if ($uvxCmd -and (Test-Path $VerifyMcpScript) -and (Test-Path $McpSnippet)) {
+    $mcpOut = & python $VerifyMcpScript --config $McpSnippet 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host $mcpOut
+    } else {
+        Write-Host "[FAIL] MCP 5-tool verification failed (exit=${LASTEXITCODE}): $mcpOut"
+        $failCount++
+    }
+} elseif (Test-Path $VerifyMcpScript) {
+    Write-Host "[INFO] Skipping live MCP 5-tool verification (uvx or templates/mcp_config.snippet.json missing)"
 }
 
 if ($failCount -gt 0) {

@@ -72,6 +72,39 @@ python tools/local_ollama_triage.py --model small --task log --input build.log
 git diff | python tools/local_ollama_triage.py --model coder --task diff --input - --cpu-fallback
 ```
 
+### Measured Example: Before & After (Live Local Run)
+
+Measured on Windows 11 with `llama3.1:8b` (`keep_alive: 0`) running on a 162-line anonymized Unreal Engine 5 `UnrealBuildTool` + `Cook` log:
+
+| Stage | Size | Cloud Tokens Used | What Passes Forward |
+| :--- | :--- | :--- | :--- |
+| **1. Raw Build & Cook Log** | `162` lines (`8,656` chars) | `0` (not sent to cloud) | `144` `[x/144] Compile` progress lines + `4` diagnostics |
+| **2. Local Filter (`--task log`)** | `5` lines | `0` (local regex filter) | Only `C2039`, `C4996`, `LNK2019`, `LogCook Warning`, `BUILD FAILED` |
+| **3. Local Ollama Summary (`llama3.1:8b`)** | `277` prompt / `356` output tokens | `0` (local GPU, `keep_alive=0`) | Structured root causes, file/line refs, and next fixes |
+
+**Before (excerpt from 162-line raw log):**
+
+```text
+[1/144] Compile [x64] Module.MyGame.001.cpp
+... (142 more compile progress lines) ...
+[144/144] Compile [x64] Module.MyGame.144.cpp
+D:\Builds\MyGame\Source\MyGame\Net\InventoryComponent.cpp(142): error C2039: 'MarkItemDirty': is not a member of 'FInventoryList'
+D:\Builds\MyGame\Source\MyGame\Player\MyPlayerController.cpp(88): warning C4996: 'GetInputAnalogKeyState': Use EnhancedInputComponent instead...
+D:\Builds\MyGame\Source\MyGame\UI\InventoryWidget.cpp(57): error LNK2019: unresolved external symbol ... GetSlotCount ...
+LogCook: Warning: Unable to find package for cooking /Game/Maps/UnusedScratchTest.umap. Instigator: DefaultGame.ini
+BUILD FAILED: AutomationTool exiting with ExitCode=6 (Error_Unknown)
+```
+
+**After (actual local `llama3.1:8b` output sent to the cloud coding agent):**
+
+```text
+Error 1: Missing member function `MarkItemDirty` in `FInventoryList` -> InventoryComponent.cpp(142)
+Warning 2: Deprecated `GetInputAnalogKeyState` -> MyPlayerController.cpp(88) (use EnhancedInputComponent)
+Error 3: Unresolved external symbol `GetSlotCount` in `UInventoryComponent` -> InventoryWidget.cpp(57)
+LogCook Warning: Missing package `/Game/Maps/UnusedScratchTest.umap` (DefaultGame.ini)
+BUILD FAILED: AutomationTool ExitCode=6
+```
+
 ---
 
 ## Supported IDEs
@@ -96,6 +129,7 @@ hybrid-agent-stack/
 │   ├── triage_config.example.json   # Config schema for models, RAM floors, GPU guards
 │   ├── local_ollama_triage.py       # Pure stdlib VRAM/RAM-guarded Ollama runner
 │   ├── init_wizard.py               # Interactive & non-interactive setup wizard
+│   ├── verify_mcp_tools.py          # Live JSON-RPC check for the 5-tool MCP filter
 │   ├── check_stack.ps1              # Windows health check script
 │   └── check_stack.sh               # Linux/macOS health check script
 ├── prompts/
@@ -117,7 +151,7 @@ hybrid-agent-stack/
 
 ## Security Notice
 
-- **Never commit credentials**: Never store browser session cookies, auth tokens, CSRF tokens, or `.env*` files in version control. Always use `<REDACTED>` placeholders in shared templates.
+- **Never commit credentials**: Never commit `.env`, `.env.local`, credential files (`cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`), or key files (`*.pem`, `*.key`). `.gitignore` keeps explicit local secret files ignored without blocking `.env.example`, source files, or tests. Always use `<REDACTED>` placeholders in shared docs.
 - **Never commit local machine configs**: Keep `tools/triage_config.json`, `triage_config.local.json`, and `mcp_config.local.json` untracked (already ignored in `.gitignore`).
 - **Keep NotebookLM IDs private**: Store real notebook identifiers in your local IDE MCP configuration or private environment variables, not in public repository files.
-- **Minimize MCP tool exposure**: Use `disabledTools` in your MCP config (see [templates/mcp_config.snippet.json](templates/mcp_config.snippet.json)) so agents only see read-only query/inspection tools and cannot mutate or delete notebooks.
+- **Enforce server-side MCP tool filtering**: [templates/mcp_config.snippet.json](templates/mcp_config.snippet.json) pins `notebooklm-mcp-cli==0.16.10` and sets `NOTEBOOKLM_DISABLED_GROUPS` + `NOTEBOOKLM_ENABLED_TOOLS` on the server so only 5 read-only/auth tools are exposed across any MCP client. Verify it anytime with `python tools/verify_mcp_tools.py`.

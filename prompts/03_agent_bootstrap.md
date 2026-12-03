@@ -21,12 +21,13 @@ Execute these steps carefully without overwriting unrelated project files or exp
      - Claude Code: `CLAUDE.md` and `.claude/skills/`
      - Windsurf: `.windsurfrules` (or `.windsurf/rules/`) and `.windsurf/skills/`
 
-2. **Install core tools**:
-   - Copy `tools/local_ollama_triage.py`, `tools/triage_config.example.json`, `tools/init_wizard.py`, `tools/check_stack.ps1`, and `tools/check_stack.sh` into `./tools/` (create `./tools/` if missing).
-   - Select the closest preset from `presets/` (`unreal-cpp`, `godot-gdscript`, `web-fullstack`) or `tools/triage_config.example.json`.
+2. **Install core tools & selected preset config**:
+   - Copy `tools/local_ollama_triage.py`, `tools/triage_config.example.json`, `tools/init_wizard.py`, `tools/verify_mcp_tools.py`, `tools/check_stack.ps1`, and `tools/check_stack.sh` into `./tools/` (create `./tools/` if missing).
+   - Select the closest preset from `presets/` (`unreal-cpp`, `godot-gdscript`, `web-fullstack`) or fall back to `generic` (`tools/triage_config.example.json`).
+   - If using a domain preset, copy `<PATH_TO_HYBRID_AGENT_STACK>/presets/<detected-preset>/triage_config.json` into `./presets/<detected-preset>/triage_config.json` (or pass `--preset-file <PATH_TO_HYBRID_AGENT_STACK>/presets/<detected-preset>/triage_config.json` in Step 3).
 
 3. **Run `init_wizard.py` non-interactively (or guide me)**:
-   - Run `python tools/init_wizard.py --preset <detected-preset> --non-interactive` to generate `tools/triage_config.json` tailored to installed Ollama models and RAM.
+   - Run `python tools/init_wizard.py --preset <detected-preset> --non-interactive` (or `--preset-file <PATH_TO_HYBRID_AGENT_STACK>/presets/<detected-preset>/triage_config.json --non-interactive`) to generate `tools/triage_config.json` tailored to installed Ollama models and RAM.
 
 4. **Install rules & skills into the active IDE paths**:
    - Start from `templates/RULES.template.md` and keep the installed rules file strictly `<= 100` lines:
@@ -36,10 +37,11 @@ Execute these steps carefully without overwriting unrelated project files or exp
      - Windsurf: write `.windsurfrules` (`<= 100` lines) and copy preset skills into `.windsurf/skills/<skill-name>/SKILL.md`.
 
 5. **Protect secrets & local configs in `.gitignore`**:
-   - Ensure `.gitignore` ignores `.env*`, `*secret*`, `*cookie*`, `*token*`, `triage_config.local.json`, `tools/triage_config.json`, `mcp_config.local.json`, `__pycache__/`, and `*.bak`.
+   - Ensure `.gitignore` ignores explicit local env and credential files without blocking source/test files or `.env.example`: `.env`, `.env.local`, `.env.*.local`, `cookies.txt`, `cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`, `secrets.yaml`, `*.pem`, `*.key`, `triage_config.local.json`, `tools/triage_config.json`, `mcp_config.local.json`, `__pycache__/`, and `*.bak`.
 
 6. **Verify & report**:
    - Run `tools/check_stack.ps1` (Windows) or `bash tools/check_stack.sh` (Linux/macOS).
    - Run `python tools/local_ollama_triage.py --model small --task summary --dry-run` and verify `exit 0` and `"keep_alive": 0`.
+   - If `uvx` and `templates/mcp_config.snippet.json` are present, run `python tools/verify_mcp_tools.py` to confirm only the 5 expected read-only/auth NotebookLM tools are exposed.
    - Summarize installed files, detected Ollama models, and point me to `templates/NOTEBOOKLM_MCP_SETUP.md` to finish connecting NotebookLM MCP (without touching my live MCP config unless I explicitly confirm).
 ```

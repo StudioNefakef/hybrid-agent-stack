@@ -8,6 +8,7 @@ Route every unit of work to the lowest-cost layer capable of handling it accurat
    - Never ask the cloud model to memorize or re-read multi-megabyte reference files when a NotebookLM source covers them.
 2. **Tier 2 — Local Ollama Triage (`tools/local_ollama_triage.py`)**
    - Route noisy compiler/runtime logs (`--task log`), code diffs (`--task diff`), JSON transforms (`--task json`), file summaries (`--task summary`), and isolated single-file refactors (`--task refactor`) to local Ollama first.
+   - Use `--filter-only` for deterministic log/diff filtering with zero GPU usage when heavy GPU apps are active or verbatim error lines are preferred over an LLM summary.
    - Keep `--task log` <= 80 filtered lines and `--task refactor` <= 250 lines.
 3. **Tier 3 — Cloud Coding Agent**
    - Reserve cloud tokens for multi-file architecture, cross-module refactors, final edits, and test verification using distilled outputs from Tiers 1 and 2.

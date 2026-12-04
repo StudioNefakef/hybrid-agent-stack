@@ -57,15 +57,22 @@ Running a local 8B–14B model alongside heavy GPU applications (Unreal Engine, 
 1. **Immediate Unload (`keep_alive: 0`)**: Every `/api/generate` payload hardcodes `"keep_alive": 0` and `"stream": false`, instructing Ollama to evict weights from VRAM immediately after generating the response.
 2. **GPU-Heavy Process & Port Guard (Exit `2`)**: Before calling Ollama, the script scans active processes (`tasklist` on Windows, `ps` on Linux/macOS) against `gpu_heavy_processes` and probes `gpu_busy_ports` (e.g., ComfyUI on `127.0.0.1:8188`). If any are active and `--cpu-fallback` is not passed, it returns structured JSON (`"status": "gpu_busy"`) and exits `2` so the agent defers cleanly to the cloud or requests CPU fallback.
 3. **RAM-Guarded CPU Fallback (Exit `3`)**: When `--cpu-fallback` is passed during GPU contention, the script checks free physical RAM (`GlobalMemoryStatusEx` on Windows, `/proc/meminfo` on Linux, `vm_stat` on macOS) against the profile's `min_free_ram_gb`. If free RAM is below threshold, it returns `"status": "ram_insufficient"` and exits `3`; otherwise it injects `"num_gpu": 0` to run strictly on CPU.
-4. **Input Line Guardrails**: `--task log` filters for error/warning lines (capped at `80` lines), and `--task refactor` warns and trims inputs exceeding `250` lines.
+4. **Input & Context-Budget Guardrails**:
+   - `--task log` preserves full Python/Blender tracebacks (`Traceback`, `File "...", line N`, exception lines such as `KeyError`/`AttributeError`/`NameError`) and prioritizes the **tail** of errors/tracebacks over earlier warnings within the `80`-line budget—so late `error C2039` or `BUILD FAILED` lines after 150 cook warnings are never dropped.
+   - `--task refactor` warns and trims inputs exceeding `250` lines.
+   - `diff`, `json`, `summary`, and oversized inputs enforce a character budget derived from the active profile's `num_ctx` (overridable via `--max-chars`), warning on `stderr` before overflowing local context.
+5. **Deterministic `--filter-only` Mode (Zero GPU / Zero Hallucination)**: Pass `--filter-only` to run only local log/traceback filtering and size guardrails with **zero** Ollama calls, **zero** GPU contention checks, and **zero** LLM hallucination risk—ideal when a 3D/AI editor holds VRAM or when you want verbatim filtered diagnostics sent straight to the cloud agent.
 
 ### Usage Examples
 
 ```bash
+# Deterministic filter-only mode (no Ollama, no GPU check, zero hallucination risk)
+python tools/local_ollama_triage.py --task log --input build.log --filter-only
+
 # Dry run (inspects GPU/RAM, trims input, prints payload without calling Ollama)
 python tools/local_ollama_triage.py --model small --task summary --dry-run
 
-# Filter a noisy build log to error/warning lines and triage locally
+# Filter a noisy build log to error/warning lines and summarize locally
 python tools/local_ollama_triage.py --model small --task log --input build.log
 
 # Review a git diff with CPU fallback enabled if a 3D editor is open
@@ -82,7 +89,7 @@ Measured on Windows 11 with `llama3.1:8b` (`keep_alive: 0`) running on a 162-lin
 | **2. Local Filter (`--task log`)** | `5` lines (`892` chars) | — (local regex filter) | Only `C2039`, `C4996`, `LNK2019`, `LogCook Warning`, `BUILD FAILED` |
 | **3. Local Ollama Summary** | `25` lines (`1,379` chars) | `277` prompt / `356` output | Structured root causes, file/line refs, and next fixes sent to cloud |
 
-> **Accounting note:** `277` prompt / `356` output are local `llama3.1:8b` tokenizer counts from this single UE5 log example. In this run, character volume sent to the cloud dropped from `8,656` chars (raw log) to `1,379` chars (structured summary) or `892` chars (filtered lines alone). Results vary by log verbosity, local model (`small` 8B vs. `coder` 14B), and your target cloud model's tokenizer—benchmark directly on your own logs with:
+> **Accounting note:** `277` prompt / `356` output are local `llama3.1:8b` tokenizer counts from this single UE5 log example. In this run, character volume sent to the cloud dropped from `8,656` chars (raw log) to `892` chars with `--filter-only` (verbatim diagnostics, zero model latency or hallucination risk) or `1,379` chars (local `8B` summary). Results vary by log verbosity, local model (`small` 8B vs. `coder` 14B), and your target cloud model's tokenizer—benchmark directly on your own logs with:
 > ```bash
 > python tools/local_ollama_triage.py --model coder --task log --input path/to/your_build.log
 > ```

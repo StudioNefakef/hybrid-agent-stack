@@ -74,6 +74,103 @@ class TestInputGuardrails(unittest.TestCase):
         self.assertTrue(warnings)
         self.assertIn("WARNING:", stderr_buf.getvalue())
 
+    def test_log_preserves_late_errors_after_150_warnings(self) -> None:
+        raw_lines = [f"LogCook: Warning: Missing asset #{i}" for i in range(150)]
+        raw_lines.append("Source/Game/Inventory.cpp(42): error C2039: 'MarkDirty' missing")
+        raw_lines.append("BUILD FAILED: AutomationTool exiting with ExitCode=6")
+        processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
+        kept = processed.splitlines()
+        self.assertEqual(stats["processed_lines"], 80)
+        self.assertTrue(warnings)
+        self.assertEqual(kept[-2], "Source/Game/Inventory.cpp(42): error C2039: 'MarkDirty' missing")
+        self.assertEqual(kept[-1], "BUILD FAILED: AutomationTool exiting with ExitCode=6")
+
+    def test_log_preserves_python_blender_traceback(self) -> None:
+        raw_lines = [
+            "Blender 4.2 startup complete",
+            "Read blend: scene.blend",
+            "Error: Python: Traceback (most recent call last):",
+            '  File "/scripts/export_mesh.py", line 42, in execute',
+            "    bone = armature.data.bones[bone_name]",
+            "KeyError: 'missing_bone'",
+            "Info: Done",
+        ]
+        processed, stats, _ = triage.prepare_input("\n".join(raw_lines), "log")
+        self.assertEqual(stats["processed_lines"], 4)
+        self.assertIn("Traceback (most recent call last):", processed)
+        self.assertIn('File "/scripts/export_mesh.py", line 42, in execute', processed)
+        self.assertIn("armature.data.bones[bone_name]", processed)
+        self.assertIn("KeyError: 'missing_bone'", processed)
+        self.assertNotIn("Blender 4.2 startup complete", processed)
+
+    def test_diff_enforces_context_budget_and_warns(self) -> None:
+        huge_diff = "\n".join(
+            f"+    const int32 SampleValue{i:04d} = ComputeOffset(Index + {i});" for i in range(3003)
+        )
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "local_ollama_triage.py"),
+                "--config",
+                str(TOOLS_DIR / "triage_config.example.json"),
+                "--model",
+                "small",
+                "--task",
+                "diff",
+                "--input",
+                "-",
+                "--dry-run",
+            ],
+            input=huge_diff,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertTrue(data["input_stats"]["trimmed"])
+        self.assertLessEqual(data["input_stats"]["processed_chars"], 20480)
+        self.assertTrue(data["warnings"])
+        self.assertIn("WARNING:", res.stderr)
+
+    def test_filter_only_skips_gpu_checks_and_returns_filtered_lines(self) -> None:
+        raw_log = "\n".join(
+            [
+                "[1/50] Compile Module.cpp",
+                "Error: Python: Traceback (most recent call last):",
+                '  File "addon.py", line 10, in run',
+                "    obj.missing_attr()",
+                "AttributeError: 'Object' object has no attribute 'missing_attr'",
+            ]
+        )
+        out = io.StringIO()
+        with (
+            mock.patch.object(triage, "detect_gpu_busy", side_effect=AssertionError("should not probe GPU")),
+            mock.patch.object(sys, "stdin", io.StringIO(raw_log)),
+            mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "local_ollama_triage.py",
+                    "--config",
+                    str(TOOLS_DIR / "triage_config.example.json"),
+                    "--task",
+                    "log",
+                    "--input",
+                    "-",
+                    "--filter-only",
+                ],
+            ),
+            redirect_stdout(out),
+        ):
+            rc = triage.main()
+        self.assertEqual(rc, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["execution_mode"], "filter_only")
+        self.assertIn("AttributeError:", data["response"])
+        self.assertNotIn("Compile Module.cpp", data["response"])
+
 
 class TestVramAndRamGuards(unittest.TestCase):
     def test_subprocess_dry_run_enforces_keep_alive_zero(self) -> None:

@@ -1,9 +1,9 @@
 # Environment files (keep tracked examples/templates)
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
 !.env.template
+!.env.sample
 
 # Explicit local credential & session files (avoids false positives on code/tests)
 cookies.txt

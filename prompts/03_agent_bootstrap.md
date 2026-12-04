@@ -21,8 +21,9 @@ Execute these steps carefully without overwriting unrelated project files or exp
      - Claude Code: `CLAUDE.md` and `.claude/skills/`
      - Windsurf: `.windsurfrules` (or `.windsurf/rules/`) and `.windsurf/skills/`
 
-2. **Install core tools & selected preset config**:
+2. **Install core tools, MCP templates & selected preset config**:
    - Copy `tools/local_ollama_triage.py`, `tools/triage_config.example.json`, `tools/init_wizard.py`, `tools/verify_mcp_tools.py`, `tools/check_stack.ps1`, and `tools/check_stack.sh` into `./tools/` (create `./tools/` if missing).
+   - Copy `templates/mcp_config.snippet.json` and `templates/NOTEBOOKLM_MCP_SETUP.md` into `./templates/` (create `./templates/` if missing) so `tools/verify_mcp_tools.py` and setup instructions work locally.
    - Select the closest preset from `presets/` (`unreal-cpp`, `godot-gdscript`, `web-fullstack`) or fall back to `generic` (`tools/triage_config.example.json`).
    - If using a domain preset, copy `<PATH_TO_HYBRID_AGENT_STACK>/presets/<detected-preset>/triage_config.json` into `./presets/<detected-preset>/triage_config.json` (or pass `--preset-file <PATH_TO_HYBRID_AGENT_STACK>/presets/<detected-preset>/triage_config.json` in Step 3).
 
@@ -37,7 +38,7 @@ Execute these steps carefully without overwriting unrelated project files or exp
      - Windsurf: write `.windsurfrules` (`<= 100` lines) and copy preset skills into `.windsurf/skills/<skill-name>/SKILL.md`.
 
 5. **Protect secrets & local configs in `.gitignore`**:
-   - Ensure `.gitignore` ignores explicit local env and credential files without blocking source/test files or `.env.example`: `.env`, `.env.local`, `.env.*.local`, `cookies.txt`, `cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`, `secrets.yaml`, `*.pem`, `*.key`, `triage_config.local.json`, `tools/triage_config.json`, `mcp_config.local.json`, `__pycache__/`, and `*.bak`.
+   - Ensure `.gitignore` ignores `.env`, `.env.*` (with exceptions `!.env.example`, `!.env.template`, `!.env.sample`), plus explicit local credential/config files without blocking source/test files: `cookies.txt`, `cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`, `secrets.yaml`, `*.pem`, `*.key`, `triage_config.local.json`, `tools/triage_config.json`, `mcp_config.local.json`, `__pycache__/`, and `*.bak`.
 
 6. **Verify & report**:
    - Run `tools/check_stack.ps1` (Windows) or `bash tools/check_stack.sh` (Linux/macOS).

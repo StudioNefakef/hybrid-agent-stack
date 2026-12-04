@@ -76,11 +76,13 @@ git diff | python tools/local_ollama_triage.py --model coder --task diff --input
 
 Measured on Windows 11 with `llama3.1:8b` (`keep_alive: 0`) running on a 162-line anonymized Unreal Engine 5 `UnrealBuildTool` + `Cook` log:
 
-| Stage | Size | Cloud Tokens Used | What Passes Forward |
+| Stage | Payload Size | Local Ollama Tokens (`llama3.1:8b`) | What Passes Forward |
 | :--- | :--- | :--- | :--- |
-| **1. Raw Build & Cook Log** | `162` lines (`8,656` chars) | `0` (not sent to cloud) | `144` `[x/144] Compile` progress lines + `4` diagnostics |
-| **2. Local Filter (`--task log`)** | `5` lines | `0` (local regex filter) | Only `C2039`, `C4996`, `LNK2019`, `LogCook Warning`, `BUILD FAILED` |
-| **3. Local Ollama Summary (`llama3.1:8b`)** | `277` prompt / `356` output tokens | `0` (local GPU, `keep_alive=0`) | Structured root causes, file/line refs, and next fixes |
+| **1. Raw Build & Cook Log** | `162` lines (`8,656` chars) | — (never sent to model) | `144` `[x/144] Compile` progress lines + `5` diagnostic/status lines |
+| **2. Local Filter (`--task log`)** | `5` lines (`892` chars) | — (local regex filter) | Only `C2039`, `C4996`, `LNK2019`, `LogCook Warning`, `BUILD FAILED` |
+| **3. Local Ollama Summary** | `25` lines (`1,379` chars) | `277` prompt / `356` output | Structured root causes, file/line refs, and next fixes sent to cloud |
+
+> **Accounting note:** `277` prompt / `356` output are local `llama3.1:8b` tokenizer counts. In this run, character volume sent to the cloud dropped from `8,656` chars (raw log) to `1,379` chars (structured summary) or `892` chars (filtered lines alone). Exact cloud-token savings depend on your target cloud model's tokenizer when comparing the raw log vs. distilled output on that same tokenizer.
 
 **Before (excerpt from 162-line raw log):**
 
@@ -95,7 +97,7 @@ LogCook: Warning: Unable to find package for cooking /Game/Maps/UnusedScratchTes
 BUILD FAILED: AutomationTool exiting with ExitCode=6 (Error_Unknown)
 ```
 
-**After (actual local `llama3.1:8b` output sent to the cloud coding agent):**
+**After (condensed excerpt from the 25-line local `llama3.1:8b` summary sent to the cloud coding agent):**
 
 ```text
 Error 1: Missing member function `MarkItemDirty` in `FInventoryList` -> InventoryComponent.cpp(142)
@@ -151,7 +153,7 @@ hybrid-agent-stack/
 
 ## Security Notice
 
-- **Never commit credentials**: Never commit `.env`, `.env.local`, credential files (`cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`), or key files (`*.pem`, `*.key`). `.gitignore` keeps explicit local secret files ignored without blocking `.env.example`, source files, or tests. Always use `<REDACTED>` placeholders in shared docs.
+- **Never commit credentials**: Never commit `.env`, `.env.*` (except example templates via `!.env.example`, `!.env.template`, `!.env.sample`), credential files (`cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`), or key files (`*.pem`, `*.key`). `.gitignore` protects env files while keeping source files, tests, and `.env.example` tracked. Always use `<REDACTED>` placeholders in shared docs.
 - **Never commit local machine configs**: Keep `tools/triage_config.json`, `triage_config.local.json`, and `mcp_config.local.json` untracked (already ignored in `.gitignore`).
 - **Keep NotebookLM IDs private**: Store real notebook identifiers in your local IDE MCP configuration or private environment variables, not in public repository files.
 - **Enforce server-side MCP tool filtering**: [templates/mcp_config.snippet.json](templates/mcp_config.snippet.json) pins `notebooklm-mcp-cli==0.16.10` and sets `NOTEBOOKLM_DISABLED_GROUPS` + `NOTEBOOKLM_ENABLED_TOOLS` on the server so only 5 read-only/auth tools are exposed across any MCP client. Verify it anytime with `python tools/verify_mcp_tools.py`.

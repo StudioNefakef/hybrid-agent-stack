@@ -6,9 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +49,21 @@ def load_server_entry(config_path: Path, server_name: str) -> dict[str, Any]:
     return entry
 
 
+def _terminate_process(proc: subprocess.Popen[str], grace_sec: float) -> None:
+    """Terminate child process promptly without hanging past the caller's budget."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_sec)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def query_mcp_tools(entry: dict[str, Any], timeout_sec: float) -> list[str]:
     command = str(entry["command"])
     args = [str(a) for a in entry.get("args", [])]
@@ -67,30 +86,72 @@ def query_mcp_tools(entry: dict[str, Any], timeout_sec: float) -> list[str]:
         env=env,
     )
 
+    line_queue: queue.Queue[str | None] = queue.Queue()
+    stderr_lines: deque[str] = deque(maxlen=100)
+
+    def _read_stdout() -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                line_queue.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            line_queue.put(None)
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        try:
+            for line in proc.stderr:
+                stderr_lines.append(line)
+        except (OSError, ValueError):
+            pass
+
+    stdout_thread = threading.Thread(target=_read_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    deadline = time.monotonic() + max(0.05, float(timeout_sec))
+
     try:
-        assert proc.stdin is not None and proc.stdout is not None
+        assert proc.stdin is not None
 
         def send(msg: dict[str, Any]) -> None:
             proc.stdin.write(json.dumps(msg) + "\n")
             proc.stdin.flush()
 
         def read_response(target_id: int) -> dict[str, Any]:
-            # Skip notifications or blank lines until the matching JSON-RPC response arrives.
-            for _ in range(50):
-                line = proc.stdout.readline()
-                if not line:
-                    stderr_out = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"MCP server closed stdout unexpectedly: {stderr_out.strip()}")
-                line = line.strip()
-                if not line:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Timed out after {timeout_sec:.2f}s waiting for MCP response id={target_id}"
+                    )
+                try:
+                    line = line_queue.get(timeout=remaining)
+                except queue.Empty as exc:
+                    raise TimeoutError(
+                        f"Timed out after {timeout_sec:.2f}s waiting for MCP response id={target_id}"
+                    ) from exc
+
+                if line is None:
+                    # Wait only briefly for trailing stderr without blocking past deadline.
+                    stderr_join = min(0.05, max(0.0, deadline - time.monotonic()))
+                    if stderr_join > 0:
+                        stderr_thread.join(timeout=stderr_join)
+                    stderr_out = "".join(stderr_lines).strip()
+                    raise RuntimeError(f"MCP server closed stdout unexpectedly: {stderr_out}")
+
+                stripped = line.strip()
+                if not stripped:
                     continue
                 try:
-                    parsed = json.loads(line)
+                    parsed = json.loads(stripped)
                 except json.JSONDecodeError:
                     continue
                 if parsed.get("id") == target_id:
                     return parsed
-            raise TimeoutError(f"Did not receive JSON-RPC response id={target_id}")
 
         send(
             {
@@ -109,20 +170,38 @@ def query_mcp_tools(entry: dict[str, Any], timeout_sec: float) -> list[str]:
             raise RuntimeError(f"MCP initialize failed: {init_resp['error']}")
 
         send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        tools_resp = read_response(2)
-        if "error" in tools_resp:
-            raise RuntimeError(f"MCP tools/list failed: {tools_resp['error']}")
 
-        raw_tools = tools_resp.get("result", {}).get("tools", [])
-        return sorted(str(t.get("name", "")) for t in raw_tools if isinstance(t, dict) and t.get("name"))
+        collected: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        req_id = 2
+
+        while True:
+            params: dict[str, Any] = {"cursor": cursor} if cursor else {}
+            send({"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params})
+            tools_resp = read_response(req_id)
+            if "error" in tools_resp:
+                raise RuntimeError(f"MCP tools/list failed: {tools_resp['error']}")
+
+            result = tools_resp.get("result", {})
+            for tool in result.get("tools", []):
+                if isinstance(tool, dict) and tool.get("name"):
+                    collected.add(str(tool["name"]))
+
+            next_cursor = result.get("nextCursor")
+            if not next_cursor:
+                break
+            next_cursor_str = str(next_cursor)
+            if next_cursor_str in seen_cursors:
+                raise RuntimeError(f"MCP tools/list returned duplicate nextCursor '{next_cursor_str}'")
+            seen_cursors.add(next_cursor_str)
+            cursor = next_cursor_str
+            req_id += 1
+
+        return sorted(collected)
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=min(timeout_sec, 3.0))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2.0)
+        grace = min(0.5, max(0.05, float(timeout_sec)))
+        _terminate_process(proc, grace)
 
 
 def parse_args() -> argparse.Namespace:

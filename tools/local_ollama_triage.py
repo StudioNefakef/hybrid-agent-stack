@@ -45,9 +45,10 @@ TRACEBACK_START_RE = re.compile(r"(?i)Traceback \(most recent call last\):")
 TRACEBACK_FRAME_RE = re.compile(r'^\s+File\s+"[^"]+",\s+line\s+\d+')
 PY_EXCEPTION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:")
 BLENDER_LOCATION_RE = re.compile(r"^\s*Location:\s+\S+:\d+")
-ZERO_DIAG_RE = re.compile(
-    r"(?i)^\s*(?:0\s+(?:warning|error)s?\b|0\s+(?:warning|error)\(s\)|(?:warning|error)s?\s*:\s*0\b)"
-    r"(?:\s*[,;/]\s*(?:0\s+(?:warning|error)s?\b|0\s+(?:warning|error)\(s\)|(?:warning|error)s?\s*:\s*0\b))*\s*$"
+PROGRESS_LINE_RE = re.compile(r"^\s*\[\d+/\d+\]\s+")
+ZERO_DIAG_TOKEN_RE = re.compile(
+    r"(?i)\b0\s+(?:warning|error)(?:\(s\)|s\b|\b)|"
+    r"\b(?:warning|error)(?:\(s\)|s)?\s*[:=]\s*0(?=$|\s*[,;.)\]/])"
 )
 
 ERROR_PRIORITY_RE = re.compile(
@@ -66,6 +67,7 @@ LOG_FILTER_RE = re.compile(
 )
 
 DEFAULT_MAX_LOG_LINES = 80
+DEFAULT_NO_MATCH_TAIL_LINES = 15
 DEFAULT_MAX_REFACTOR_LINES = 250
 CHARS_PER_TOKEN_BUDGET = 2.0
 
@@ -377,8 +379,20 @@ def load_raw_input(input_arg: str | None) -> tuple[str, str]:
     return p.read_text(encoding="utf-8", errors="replace"), str(p)
 
 
-def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], list[str]]:
-    """Filter log lines, preserving Python/Blender tracebacks and prioritizing tail errors."""
+def _is_zero_diag_summary(line: str) -> bool:
+    """Return True when a line only reports zero errors/warnings and no other diagnostic."""
+    if not ZERO_DIAG_TOKEN_RE.search(line):
+        return False
+    stripped = ZERO_DIAG_TOKEN_RE.sub("", line)
+    return not LOG_FILTER_RE.search(stripped)
+
+
+def _filter_log_lines(
+    lines: list[str],
+    max_log_lines: int,
+    no_match_tail_lines: int = DEFAULT_NO_MATCH_TAIL_LINES,
+) -> tuple[list[str], list[str]]:
+    """Filter log lines, preserving Python/Blender tracebacks and head+tail errors."""
     priority_indices: list[int] = []
     secondary_indices: list[int] = []
     warnings: list[str] = []
@@ -412,7 +426,7 @@ def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], 
                 continue
             in_traceback = False
 
-        if ZERO_DIAG_RE.match(ln):
+        if _is_zero_diag_summary(ln):
             continue
         if ERROR_PRIORITY_RE.search(ln) or BLENDER_LOCATION_RE.match(ln):
             priority_indices.append(idx)
@@ -446,11 +460,18 @@ def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], 
             )
         return [lines[i] for i in chosen_indices], warnings
 
+    fallback_cap = min(max_log_lines, max(1, no_match_tail_lines))
     non_empty = [ln for ln in lines if ln.strip()]
-    kept = non_empty[-max_log_lines:]
-    if len(non_empty) > max_log_lines:
+    meaningful = [
+        ln
+        for ln in non_empty
+        if not PROGRESS_LINE_RE.match(ln) and not _is_zero_diag_summary(ln)
+    ]
+    pool = meaningful if meaningful else non_empty
+    kept = pool[-fallback_cap:]
+    if len(pool) > fallback_cap or len(meaningful) < len(non_empty):
         warnings.append(
-            f"No explicit error/warning lines matched; kept last {max_log_lines} non-empty lines."
+            f"No explicit error/warning lines matched; kept last {len(kept)} non-progress line(s)."
         )
     return kept, warnings
 
@@ -494,6 +515,7 @@ def prepare_input(
     max_log_lines: int = DEFAULT_MAX_LOG_LINES,
     max_refactor_lines: int = DEFAULT_MAX_REFACTOR_LINES,
     max_input_chars: int | None = None,
+    no_match_tail_lines: int = DEFAULT_NO_MATCH_TAIL_LINES,
 ) -> tuple[str, dict[str, Any], list[str]]:
     """Apply task-specific input guardrails (log filtering, refactor caps, and char budget)."""
     lines = raw_text.splitlines()
@@ -502,7 +524,11 @@ def prepare_input(
     warnings: list[str] = []
 
     if task == "log":
-        kept, log_warnings = _filter_log_lines(lines, max_log_lines)
+        kept, log_warnings = _filter_log_lines(
+            lines,
+            max_log_lines,
+            no_match_tail_lines=no_match_tail_lines,
+        )
         warnings.extend(log_warnings)
         processed = "\n".join(kept)
     elif task == "refactor":
@@ -658,6 +684,7 @@ def main() -> int:
     timeout = int(args.timeout or config.get("request_timeout_sec", 300))
     limits = config.get("limits", {})
     max_log_lines = int(limits.get("max_log_lines", DEFAULT_MAX_LOG_LINES))
+    no_match_tail_lines = int(limits.get("no_match_tail_lines", DEFAULT_NO_MATCH_TAIL_LINES))
     max_refactor_lines = int(limits.get("max_refactor_lines", DEFAULT_MAX_REFACTOR_LINES))
     num_ctx = int(profile.get("num_ctx", 8192))
 
@@ -683,6 +710,7 @@ def main() -> int:
         max_log_lines=max_log_lines,
         max_refactor_lines=max_refactor_lines,
         max_input_chars=max_input_chars,
+        no_match_tail_lines=no_match_tail_lines,
     )
     input_stats["source"] = input_source
 

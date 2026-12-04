@@ -56,13 +56,29 @@ class TestInputGuardrails(unittest.TestCase):
         self.assertTrue(warnings)
         self.assertNotIn("[info]", processed)
 
-    def test_log_falls_back_to_last_80_non_empty_lines_when_no_error_matches(self) -> None:
+    def test_log_falls_back_to_compact_tail_when_no_error_matches(self) -> None:
         raw_lines = [f"status step {i}" for i in range(120)]
         processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
         kept = processed.splitlines()
-        self.assertEqual(stats["processed_lines"], 80)
-        self.assertEqual(kept[0], "status step 40")
+        self.assertEqual(stats["processed_lines"], 15)
+        self.assertEqual(kept[0], "status step 105")
         self.assertEqual(kept[-1], "status step 119")
+        self.assertTrue(warnings)
+
+    def test_clean_successful_build_skips_progress_and_stays_compact(self) -> None:
+        raw_lines = [f"[{i}/144] Compile [x64] Module.MyGame.{i:03d}.cpp" for i in range(1, 145)]
+        raw_lines.extend(
+            [
+                "    0 Warning(s)",
+                "    0 Error(s)",
+                "Total errors: 0",
+                "Build succeeded.",
+                "Time Elapsed 00:00:12.40",
+            ]
+        )
+        processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
+        self.assertLessEqual(stats["processed_lines"], 15)
+        self.assertEqual(processed.splitlines(), ["Build succeeded.", "Time Elapsed 00:00:12.40"])
         self.assertTrue(warnings)
 
     def test_refactor_warns_and_trims_above_250_lines(self) -> None:
@@ -166,15 +182,23 @@ class TestInputGuardrails(unittest.TestCase):
             "    0 Warning(s)",
             "    0 Error(s)",
             "0 errors, 0 warnings",
+            "Total errors: 0",
+            "Summary: 0 warnings, 0 errors",
+            "Cook finished with 0 errors and 0 warnings.",
             "Location: /scripts/export_mesh.py:42",
             "0 warnings, 2 errors",
+            "error: 0 is not a valid pointer",
+            "error: 0x80004005",
         ]
         processed, stats, _ = triage.prepare_input("\n".join(raw_lines), "log")
-        self.assertEqual(stats["processed_lines"], 2)
+        self.assertEqual(stats["processed_lines"], 4)
         self.assertIn("Location: /scripts/export_mesh.py:42", processed)
         self.assertIn("0 warnings, 2 errors", processed)
+        self.assertIn("error: 0 is not a valid pointer", processed)
+        self.assertIn("error: 0x80004005", processed)
         self.assertNotIn("0 Warning(s)", processed)
-        self.assertNotIn("0 Error(s)", processed)
+        self.assertNotIn("Total errors: 0", processed)
+        self.assertNotIn("Cook finished with 0 errors and 0 warnings.", processed)
 
     def test_config_max_input_chars_zero_disables_char_cap(self) -> None:
         base_cfg = json.loads((TOOLS_DIR / "triage_config.example.json").read_text(encoding="utf-8"))

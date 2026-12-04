@@ -44,23 +44,30 @@ TASK_DIRECTIVES: dict[str, str] = {
 TRACEBACK_START_RE = re.compile(r"(?i)Traceback \(most recent call last\):")
 TRACEBACK_FRAME_RE = re.compile(r'^\s+File\s+"[^"]+",\s+line\s+\d+')
 PY_EXCEPTION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:")
+BLENDER_LOCATION_RE = re.compile(r"^\s*Location:\s+\S+:\d+")
+ZERO_DIAG_RE = re.compile(
+    r"(?i)^\s*(?:0\s+(?:warning|error)s?\b|0\s+(?:warning|error)\(s\)|(?:warning|error)s?\s*:\s*0\b)"
+    r"(?:\s*[,;/]\s*(?:0\s+(?:warning|error)s?\b|0\s+(?:warning|error)\(s\)|(?:warning|error)s?\s*:\s*0\b))*\s*$"
+)
 
 ERROR_PRIORITY_RE = re.compile(
-    r"(?i)\b(error|fatal|failed|exception|unresolved|assert|ensure|traceback|"
+    r"(?i)\b(errors?|fatal|failed|exception|unresolved|assert|ensure|traceback|"
     r"segmentation fault|access violation)\b|"
     r"\b(C\d{4}|LNK\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b|"
-    r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:"
+    r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:|"
+    r"^\s*Location:\s+\S+:\d+"
 )
 LOG_FILTER_RE = re.compile(
-    r"(?i)\b(error|warning|warn|fatal|failed|exception|unresolved|assert|ensure|traceback|"
+    r"(?i)\b(errors?|warnings?|warn|fatal|failed|exception|unresolved|assert|ensure|traceback|"
     r"segmentation fault|access violation)\b|"
     r"\b(C\d{4}|LNK\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b|"
-    r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:"
+    r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b\s*:|"
+    r"^\s*Location:\s+\S+:\d+"
 )
 
 DEFAULT_MAX_LOG_LINES = 80
 DEFAULT_MAX_REFACTOR_LINES = 250
-CHARS_PER_TOKEN_BUDGET = 2.5
+CHARS_PER_TOKEN_BUDGET = 2.0
 
 
 class MEMORYSTATUSEX(ctypes.Structure):
@@ -405,7 +412,9 @@ def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], 
                 continue
             in_traceback = False
 
-        if ERROR_PRIORITY_RE.search(ln):
+        if ZERO_DIAG_RE.match(ln):
+            continue
+        if ERROR_PRIORITY_RE.search(ln) or BLENDER_LOCATION_RE.match(ln):
             priority_indices.append(idx)
         elif LOG_FILTER_RE.search(ln):
             secondary_indices.append(idx)
@@ -414,15 +423,26 @@ def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], 
     if total_matched > 0:
         if total_matched <= max_log_lines:
             chosen_indices = sorted(set(priority_indices) | set(secondary_indices))
+        elif len(priority_indices) > max_log_lines:
+            # Keep initial root-cause errors (head) and final cascading/exit errors (tail).
+            head_count = max(1, max_log_lines // 4)
+            tail_count = max_log_lines - head_count
+            kept_priority = priority_indices[:head_count] + (
+                priority_indices[-tail_count:] if tail_count > 0 else []
+            )
+            chosen_indices = sorted(set(kept_priority))
+            warnings.append(
+                f"Log matched {total_matched} diagnostic lines (max {max_log_lines}); "
+                f"kept first {head_count} and last {tail_count} error/traceback line(s)."
+            )
         else:
-            # Keep the tail of error/traceback lines first, then fill remaining slots with recent warnings.
-            kept_priority = priority_indices[-max_log_lines:]
+            kept_priority = list(priority_indices)
             remaining = max_log_lines - len(kept_priority)
             kept_secondary = secondary_indices[-remaining:] if remaining > 0 else []
             chosen_indices = sorted(set(kept_priority) | set(kept_secondary))
             warnings.append(
                 f"Log matched {total_matched} diagnostic lines (max {max_log_lines}); "
-                f"kept {len(kept_priority)} tail error/traceback line(s) and {len(kept_secondary)} recent warning(s)."
+                f"kept {len(kept_priority)} error/traceback line(s) and {len(kept_secondary)} recent warning(s)."
             )
         return [lines[i] for i in chosen_indices], warnings
 
@@ -435,10 +455,32 @@ def _filter_log_lines(lines: list[str], max_log_lines: int) -> tuple[list[str], 
     return kept, warnings
 
 
-def _trim_to_char_budget(text: str, max_chars: int) -> str:
-    """Trim text to max_chars, snapping to the last newline if that retains >= 50% of budget."""
+def _trim_to_char_budget(text: str, max_chars: int, preserve_tail: bool = False) -> str:
+    """Trim text to max_chars; preserve head+tail for logs or head for diffs/summaries."""
     if len(text) <= max_chars:
         return text
+
+    if preserve_tail:
+        marker = "\n... [trimmed to fit context budget] ...\n"
+        if max_chars <= len(marker) + 32:
+            tail = text[-max_chars:]
+            first_nl = tail.find("\n")
+            if 0 <= first_nl <= max_chars // 2:
+                return tail[first_nl + 1 :]
+            return tail
+        budget = max_chars - len(marker)
+        head_budget = max(1, budget // 4)
+        tail_budget = budget - head_budget
+        head = text[:head_budget]
+        last_nl = head.rfind("\n")
+        if last_nl >= head_budget // 2:
+            head = head[:last_nl]
+        tail = text[-tail_budget:]
+        first_nl = tail.find("\n")
+        if 0 <= first_nl <= tail_budget // 2:
+            tail = tail[first_nl + 1 :]
+        return f"{head}{marker}{tail}"
+
     snippet = text[:max_chars]
     last_nl = snippet.rfind("\n")
     if last_nl >= max_chars // 2:
@@ -479,7 +521,11 @@ def prepare_input(
 
     if max_input_chars and max_input_chars > 0 and len(processed) > max_input_chars:
         pre_chars = len(processed)
-        processed = _trim_to_char_budget(processed, max_input_chars)
+        processed = _trim_to_char_budget(
+            processed,
+            max_input_chars,
+            preserve_tail=(task == "log"),
+        )
         msg = (
             f"WARNING: --task {task} input ({pre_chars} chars, ~{pre_chars // 4} est tokens) "
             f"exceeded context budget ({max_input_chars} chars); trimmed to {len(processed)} chars."
@@ -617,10 +663,13 @@ def main() -> int:
 
     if args.max_chars is not None:
         max_input_chars: int | None = args.max_chars if args.max_chars > 0 else None
+    elif "max_input_chars" in limits and limits["max_input_chars"] is not None:
+        cfg_max_chars = int(limits["max_input_chars"])
+        max_input_chars = cfg_max_chars if cfg_max_chars > 0 else None
     elif args.filter_only:
-        max_input_chars = int(limits["max_input_chars"]) if limits.get("max_input_chars") else None
+        max_input_chars = None
     else:
-        max_input_chars = int(limits.get("max_input_chars") or int(num_ctx * CHARS_PER_TOKEN_BUDGET))
+        max_input_chars = int(num_ctx * CHARS_PER_TOKEN_BUDGET)
 
     try:
         raw_text, input_source = load_raw_input(args.input)

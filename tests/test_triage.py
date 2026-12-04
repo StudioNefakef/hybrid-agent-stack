@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -129,9 +130,82 @@ class TestInputGuardrails(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout)
         self.assertTrue(data["input_stats"]["trimmed"])
-        self.assertLessEqual(data["input_stats"]["processed_chars"], 20480)
+        self.assertLessEqual(data["input_stats"]["processed_chars"], 16384)
         self.assertTrue(data["warnings"])
         self.assertIn("WARNING:", res.stderr)
+
+    def test_log_keeps_first_and_last_errors_when_over_80(self) -> None:
+        raw_lines = [f"Source/Module.cpp({i}): error C2001: sample error #{i}" for i in range(120)]
+        processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
+        kept = processed.splitlines()
+        self.assertEqual(stats["processed_lines"], 80)
+        self.assertTrue(warnings)
+        self.assertEqual(kept[0], "Source/Module.cpp(0): error C2001: sample error #0")
+        self.assertEqual(kept[-1], "Source/Module.cpp(119): error C2001: sample error #119")
+
+    def test_log_char_budget_preserves_first_error_and_build_failed(self) -> None:
+        raw_lines = [
+            f"D:/Builds/MyGame/Source/Module{i:02d}.cpp({i}): error C2039: {'X' * 340}"
+            for i in range(79)
+        ]
+        raw_lines.append("BUILD FAILED: AutomationTool exiting with ExitCode=6")
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            processed, stats, warnings = triage.prepare_input(
+                "\n".join(raw_lines),
+                "log",
+                max_input_chars=16384,
+            )
+        self.assertTrue(stats["trimmed"])
+        self.assertTrue(warnings)
+        self.assertLessEqual(len(processed), 16384)
+        self.assertIn("Module00.cpp(0): error C2039:", processed)
+        self.assertIn("BUILD FAILED: AutomationTool exiting with ExitCode=6", processed)
+
+    def test_log_keeps_blender_location_and_skips_zero_diag_lines(self) -> None:
+        raw_lines = [
+            "    0 Warning(s)",
+            "    0 Error(s)",
+            "0 errors, 0 warnings",
+            "Location: /scripts/export_mesh.py:42",
+            "0 warnings, 2 errors",
+        ]
+        processed, stats, _ = triage.prepare_input("\n".join(raw_lines), "log")
+        self.assertEqual(stats["processed_lines"], 2)
+        self.assertIn("Location: /scripts/export_mesh.py:42", processed)
+        self.assertIn("0 warnings, 2 errors", processed)
+        self.assertNotIn("0 Warning(s)", processed)
+        self.assertNotIn("0 Error(s)", processed)
+
+    def test_config_max_input_chars_zero_disables_char_cap(self) -> None:
+        base_cfg = json.loads((TOOLS_DIR / "triage_config.example.json").read_text(encoding="utf-8"))
+        base_cfg["limits"]["max_input_chars"] = 0
+        huge_diff = "\n".join(f"+    int line_{i:04d} = {i};" for i in range(1200))
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "custom_triage.json"
+            cfg_path.write_text(json.dumps(base_cfg), encoding="utf-8")
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOLS_DIR / "local_ollama_triage.py"),
+                    "--config",
+                    str(cfg_path),
+                    "--model",
+                    "small",
+                    "--task",
+                    "diff",
+                    "--input",
+                    "-",
+                    "--dry-run",
+                ],
+                input=huge_diff,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertFalse(data["input_stats"]["trimmed"])
+        self.assertEqual(data["input_stats"]["processed_chars"], len(huge_diff))
 
     def test_filter_only_skips_gpu_checks_and_returns_filtered_lines(self) -> None:
         raw_log = "\n".join(

@@ -13,7 +13,7 @@ flowchart LR
 
 | Layer | Role | Token & Hardware Impact |
 | :--- | :--- | :--- |
-| **1. NotebookLM MCP** | Queries large static docs, engine specs, API guides, and design notes | Offloads multi-megabyte reference docs from cloud context |
+| **1. NotebookLM MCP *(optional)*** | Queries large static docs, engine specs, API guides, and design notes | Offloads multi-megabyte reference docs; omit if you prefer local-only triage without Google auth |
 | **2. Local Ollama Triage** | Pre-processes compiler logs, git diffs, JSON payloads, and single-file summaries | Zero cloud tokens; `keep_alive=0` immediately frees VRAM after every call |
 | **3. Cloud Coding Agent** | Multi-file reasoning, complex refactoring, architecture, and verification | Sees only high-signal distilled inputs and concise rules |
 
@@ -28,7 +28,7 @@ flowchart LR
    ```bash
    python tools/init_wizard.py
    ```
-   The wizard inspects available RAM, queries `http://127.0.0.1:11434/api/tags` for installed Ollama models, lets you choose a preset (`unreal-cpp`, `godot-gdscript`, `web-fullstack`, or `generic`), and writes `tools/triage_config.json` (gitignored).
+   The wizard inspects available RAM, queries `http://127.0.0.1:11434/api/tags` for installed Ollama models, lets you choose a preset (`unreal-cpp`, `godot-gdscript`, `web-fullstack` from `presets/`, or the built-in `generic` fallback from `tools/triage_config.example.json`), and writes `tools/triage_config.json` (gitignored).
 3. **Run the stack health check**:
    - **Windows (PowerShell):**
      ```powershell
@@ -38,7 +38,7 @@ flowchart LR
      ```bash
      bash tools/check_stack.sh
      ```
-4. **Connect NotebookLM MCP** using [templates/NOTEBOOKLM_MCP_SETUP.md](templates/NOTEBOOKLM_MCP_SETUP.md) and [templates/mcp_config.snippet.json](templates/mcp_config.snippet.json).
+4. **Optional — Connect NotebookLM MCP** using [templates/NOTEBOOKLM_MCP_SETUP.md](templates/NOTEBOOKLM_MCP_SETUP.md) and [templates/mcp_config.snippet.json](templates/mcp_config.snippet.json) (requires third-party Google session auth; skip this step to use Local Ollama + Rules/Skills standalone).
 
 ### Option B: Agent Bootstrap Prompt Flow
 
@@ -82,7 +82,10 @@ Measured on Windows 11 with `llama3.1:8b` (`keep_alive: 0`) running on a 162-lin
 | **2. Local Filter (`--task log`)** | `5` lines (`892` chars) | — (local regex filter) | Only `C2039`, `C4996`, `LNK2019`, `LogCook Warning`, `BUILD FAILED` |
 | **3. Local Ollama Summary** | `25` lines (`1,379` chars) | `277` prompt / `356` output | Structured root causes, file/line refs, and next fixes sent to cloud |
 
-> **Accounting note:** `277` prompt / `356` output are local `llama3.1:8b` tokenizer counts. In this run, character volume sent to the cloud dropped from `8,656` chars (raw log) to `1,379` chars (structured summary) or `892` chars (filtered lines alone). Exact cloud-token savings depend on your target cloud model's tokenizer when comparing the raw log vs. distilled output on that same tokenizer.
+> **Accounting note:** `277` prompt / `356` output are local `llama3.1:8b` tokenizer counts from this single UE5 log example. In this run, character volume sent to the cloud dropped from `8,656` chars (raw log) to `1,379` chars (structured summary) or `892` chars (filtered lines alone). Results vary by log verbosity, local model (`small` 8B vs. `coder` 14B), and your target cloud model's tokenizer—benchmark directly on your own logs with:
+> ```bash
+> python tools/local_ollama_triage.py --model coder --task log --input path/to/your_build.log
+> ```
 
 **Before (excerpt from 162-line raw log):**
 
@@ -127,13 +130,20 @@ hybrid-agent-stack/
 ├── LICENSE
 ├── README.md
 ├── .gitignore
+├── .github/
+│   └── workflows/
+│       └── ci.yml                   # Cross-platform unittest + POSIX script CI
 ├── tools/
-│   ├── triage_config.example.json   # Config schema for models, RAM floors, GPU guards
+│   ├── triage_config.example.json   # Built-in 'generic' config schema & GPU guards
 │   ├── local_ollama_triage.py       # Pure stdlib VRAM/RAM-guarded Ollama runner
 │   ├── init_wizard.py               # Interactive & non-interactive setup wizard
 │   ├── verify_mcp_tools.py          # Live JSON-RPC check for the 5-tool MCP filter
 │   ├── check_stack.ps1              # Windows health check script
 │   └── check_stack.sh               # Linux/macOS health check script
+├── tests/
+│   ├── test_triage.py               # Guardrail, config, and exit-code unit tests
+│   ├── test_init_wizard.py          # Preset discovery and clean-bootstrap tests
+│   └── test_verify_mcp_tools.py     # Timeout, pagination, and mismatch unit tests
 ├── prompts/
 │   ├── 01_notebooklm_research.md    # Parameterized Deep Research prompt
 │   ├── 02_notebooklm_synthesis.md   # Synthesize RULES.md + SKILL.md from sources
@@ -151,8 +161,19 @@ hybrid-agent-stack/
 
 ---
 
+## Running Automated Tests
+
+All tests use Python 3's standard library (`unittest` + `unittest.mock`) and run offline without requiring a live Ollama or NotebookLM instance:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+---
+
 ## Security Notice
 
+- **Unofficial NotebookLM MCP (`notebooklm-mcp-cli`)**: Google does not provide an official NotebookLM MCP server. `notebooklm-mcp-cli` is a third-party, community-maintained package that authenticates using your Google account session cookies. Review the pinned package (`notebooklm-mcp-cli==0.16.10`) and what credentials it requests before logging in—or skip Layer 1 completely and run Layers 2 & 3 standalone.
 - **Never commit credentials**: Never commit `.env`, `.env.*` (except example templates via `!.env.example`, `!.env.template`, `!.env.sample`), credential files (`cookies.json`, `auth_tokens.json`, `credentials.json`, `secrets.json`), or key files (`*.pem`, `*.key`). `.gitignore` protects env files while keeping source files, tests, and `.env.example` tracked. Always use `<REDACTED>` placeholders in shared docs.
 - **Never commit local machine configs**: Keep `tools/triage_config.json`, `triage_config.local.json`, and `mcp_config.local.json` untracked (already ignored in `.gitignore`).
 - **Keep NotebookLM IDs private**: Store real notebook identifiers in your local IDE MCP configuration or private environment variables, not in public repository files.

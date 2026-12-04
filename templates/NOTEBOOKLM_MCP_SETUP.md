@@ -1,6 +1,8 @@
-# NotebookLM MCP Setup Guide
+# NotebookLM MCP Setup Guide (Optional Layer 1)
 
 Connecting **NotebookLM** as a read-only Model Context Protocol (MCP) server lets your coding agent query large, static project documentation on demand without pasting megabytes of specs into every cloud prompt.
+
+> **Security & Optionality Notice:** Google does not offer an official NotebookLM MCP server. `notebooklm-mcp-cli` is an **unofficial, community-maintained** tool that authenticates with your Google account session cookies. Before running `nlm login`, review what credentials it requests and verify the pinned package (`notebooklm-mcp-cli==0.16.10`) + 5-tool filter (`python tools/verify_mcp_tools.py`). If you prefer not to link a Google account, skip this guide—`tools/local_ollama_triage.py` and the `RULES.md` / `SKILL.md` templates work completely standalone.
 
 ---
 

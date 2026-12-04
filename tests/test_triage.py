@@ -1,0 +1,147 @@
+"""Unit tests for tools/local_ollama_triage.py and repository configs/templates."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import local_ollama_triage as triage  # noqa: E402
+
+
+class TestConfigAndTemplates(unittest.TestCase):
+    def test_all_shipped_json_files_parse_and_enforce_keep_alive_zero(self) -> None:
+        triage_configs = [
+            TOOLS_DIR / "triage_config.example.json",
+            REPO_ROOT / "presets" / "unreal-cpp" / "triage_config.json",
+            REPO_ROOT / "presets" / "godot-gdscript" / "triage_config.json",
+            REPO_ROOT / "presets" / "web-fullstack" / "triage_config.json",
+        ]
+        for cfg_path in triage_configs:
+            with self.subTest(config=str(cfg_path)):
+                cfg = triage.load_config(cfg_path)
+                self.assertEqual(cfg.get("keep_alive"), 0)
+                self.assertIn("small", cfg["profiles"])
+                self.assertIn("coder", cfg["profiles"])
+
+        snippet_path = REPO_ROOT / "templates" / "mcp_config.snippet.json"
+        snippet = json.loads(snippet_path.read_text(encoding="utf-8"))
+        self.assertIn("notebooklm-mcp", snippet["mcpServers"])
+
+    def test_rules_template_line_limit(self) -> None:
+        rules_path = REPO_ROOT / "templates" / "RULES.template.md"
+        lines = rules_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(lines), 100)
+
+
+class TestInputGuardrails(unittest.TestCase):
+    def test_log_filters_errors_and_caps_at_80_lines(self) -> None:
+        raw_lines = [f"[info] compiling unit {i}" for i in range(50)]
+        raw_lines.extend(f"Module.cpp({i}): error C2039: sample error" for i in range(120))
+        processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
+        self.assertEqual(stats["original_lines"], 170)
+        self.assertEqual(stats["processed_lines"], 80)
+        self.assertTrue(stats["trimmed"])
+        self.assertTrue(warnings)
+        self.assertNotIn("[info]", processed)
+
+    def test_log_falls_back_to_last_80_non_empty_lines_when_no_error_matches(self) -> None:
+        raw_lines = [f"status step {i}" for i in range(120)]
+        processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "log")
+        kept = processed.splitlines()
+        self.assertEqual(stats["processed_lines"], 80)
+        self.assertEqual(kept[0], "status step 40")
+        self.assertEqual(kept[-1], "status step 119")
+        self.assertTrue(warnings)
+
+    def test_refactor_warns_and_trims_above_250_lines(self) -> None:
+        raw_lines = [f"int var_{i} = {i};" for i in range(310)]
+        stderr_buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr_buf):
+            processed, stats, warnings = triage.prepare_input("\n".join(raw_lines), "refactor")
+        self.assertEqual(stats["processed_lines"], 250)
+        self.assertTrue(stats["trimmed"])
+        self.assertTrue(warnings)
+        self.assertIn("WARNING:", stderr_buf.getvalue())
+
+
+class TestVramAndRamGuards(unittest.TestCase):
+    def test_subprocess_dry_run_enforces_keep_alive_zero(self) -> None:
+        cfg_path = TOOLS_DIR / "triage_config.example.json"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "local_ollama_triage.py"),
+                "--config",
+                str(cfg_path),
+                "--model",
+                "small",
+                "--task",
+                "summary",
+                "--dry-run",
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["payload"]["keep_alive"], 0)
+        self.assertIs(data["payload"]["stream"], False)
+
+    def _run_main_with_args(self, argv: list[str]) -> tuple[int, dict[str, object]]:
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["local_ollama_triage.py", *argv]), redirect_stdout(out):
+            rc = triage.main()
+        return rc, json.loads(out.getvalue())
+
+    def test_gpu_busy_without_cpu_fallback_exits_2(self) -> None:
+        cfg = str(TOOLS_DIR / "triage_config.example.json")
+        with (
+            mock.patch.object(triage, "detect_gpu_busy", return_value=["UnrealEditor"]),
+            mock.patch.object(triage, "get_memory_info_gb", return_value={"free_ram_gb": 16.0, "total_ram_gb": 32.0}),
+        ):
+            rc, data = self._run_main_with_args(["--config", cfg, "--model", "small", "--task", "summary"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(data["status"], "gpu_busy")
+        self.assertEqual(data["active_processes"], ["UnrealEditor"])
+
+    def test_gpu_busy_with_cpu_fallback_insufficient_ram_exits_3(self) -> None:
+        cfg = str(TOOLS_DIR / "triage_config.example.json")
+        with (
+            mock.patch.object(triage, "detect_gpu_busy", return_value=["blender"]),
+            mock.patch.object(triage, "get_memory_info_gb", return_value={"free_ram_gb": 3.5, "total_ram_gb": 16.0}),
+        ):
+            rc, data = self._run_main_with_args(
+                ["--config", cfg, "--model", "small", "--task", "summary", "--cpu-fallback"]
+            )
+        self.assertEqual(rc, 3)
+        self.assertEqual(data["status"], "ram_insufficient")
+
+    def test_gpu_busy_with_cpu_fallback_and_enough_ram_sets_num_gpu_zero(self) -> None:
+        cfg = str(TOOLS_DIR / "triage_config.example.json")
+        with (
+            mock.patch.object(triage, "detect_gpu_busy", return_value=["blender"]),
+            mock.patch.object(triage, "get_memory_info_gb", return_value={"free_ram_gb": 18.0, "total_ram_gb": 32.0}),
+        ):
+            rc, data = self._run_main_with_args(
+                ["--config", cfg, "--model", "small", "--task", "summary", "--cpu-fallback", "--dry-run"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(data["execution_mode"], "cpu_fallback")
+        self.assertEqual(data["payload"]["options"]["num_gpu"], 0)
+        self.assertEqual(data["payload"]["keep_alive"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
